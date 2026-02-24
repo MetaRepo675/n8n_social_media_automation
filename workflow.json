@@ -1,0 +1,433 @@
+{
+  "name": "AI Social Media Content Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "⏰ Schedule Trigger (Daily 9 AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "sheetId": {
+          "__rl": true,
+          "value": "YOUR_IDEAS_SHEET_ID",
+          "mode": "id"
+        },
+        "dataMode": "list",
+        "range": "A:E",
+        "options": {}
+      },
+      "id": "google-sheets-read-ideas",
+      "name": "📊 Google Sheets (Read Ideas)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 3,
+      "position": [450, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": "Google Sheets OAuth2"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n// فیلتر ردیف‌هایی که استفاده نشده‌اند (ستون E: Status)\nconst pending = items.filter(item => item.json.Status !== 'done');\nif (pending.length === 0) {\n  // اگر هیچ ایده‌ای باقی نمانده، یک آیتم خالی برگردان تا متوقف شود\n  return [{ json: { noIdeas: true } }];\n}\n// انتخاب یک ایده تصادفی\nconst selected = pending[Math.floor(Math.random() * pending.length)];\nreturn [{ json: selected.json }];"
+      },
+      "id": "select-random-idea",
+      "name": "🎲 Select Random Idea",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nif (item.noIdeas) {\n  // اگر ایده‌ای نبود، ورک‌فلو را متوقف کن\n  return [{ json: { stop: true } }];\n}\n// ساخت پرامپت برای تولید پست\nconst prompt = `You are a social media content creator. Based on the following idea, write a engaging post for LinkedIn, Twitter, and Instagram. The post should be professional, include relevant hashtags, and be around 200-300 words.\n\nIdea title: ${item.Title}\nDescription: ${item.Description}\nTarget audience: ${item.Audience || 'general'}\n\nGenerate the post text only.`;\n\nreturn [{\n  json: {\n    ...item,\n    prompt: prompt\n  }\n}];"
+      },
+      "id": "prepare-content-prompt",
+      "name": "🤖 Prepare Content Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4",
+        "chatMessages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "={{ $json.prompt }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 500
+        }
+      },
+      "id": "openai-generate-post",
+      "name": "🧠 OpenAI (Generate Post)",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1050, 300],
+      "credentials": {
+        "openAiApi": "OpenAI API Credentials"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst postText = item.message.content;\n\n// می‌توانیم طول پست را برای پلتفرم‌های مختلف تقسیم کنیم\nconst linkedinPost = postText; // همان متن\nconst twitterPost = postText.length > 280 ? postText.substring(0, 277) + '...' : postText;\n\nreturn [{\n  json: {\n    ...$('🎲 Select Random Idea').first().json,\n    generatedPost: postText,\n    linkedinPost: linkedinPost,\n    twitterPost: twitterPost,\n    generatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "parse-generated-post",
+      "name": "🔧 Parse Generated Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_GROUP_ID",
+        "text": "🆕 *New Post Ready for Review*\n\n*Title:* {{ $json.Title }}\n\n*Generated Post:*\n{{ $json.generatedPost }}\n\nReply with /approve to publish, or /reject to skip.",
+        "parseMode": "Markdown"
+      },
+      "id": "telegram-approval-request",
+      "name": "📱 Telegram (Request Approval)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1450, 300],
+      "credentials": {
+        "telegramApi": "Telegram Bot Credentials"
+      }
+    },
+    {
+      "parameters": {
+        "updates": {
+          "allowed_updates": ["message"]
+        },
+        "format": "string"
+      },
+      "id": "telegram-await-approval",
+      "name": "⏳ Telegram (Await Reply)",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [1650, 300],
+      "webhookId": "temp-webhook-id",
+      "credentials": {
+        "telegramApi": "Telegram Bot Credentials"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst messageText = item.message.text;\nconst chatId = item.message.chat.id.toString();\nconst expectedChatId = 'YOUR_TELEGRAM_GROUP_ID';\n\nif (chatId !== expectedChatId) {\n  return [{ json: { action: 'ignore' } }];\n}\n\nif (messageText === '/approve') {\n  return [{ json: { action: 'approve' } }];\n} else if (messageText === '/reject') {\n  return [{ json: { action: 'reject' } }];\n} else {\n  return [{ json: { action: 'ignore' } }];\n}"
+      },
+      "id": "check-approval-response",
+      "name": "🔍 Check Approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1850, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "id": "is-approved",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "=approve",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "id": "if-approved",
+      "name": "🔀 Is Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [2050, 300]
+    },
+    {
+      "parameters": {
+        "text": "={{ $('🔧 Parse Generated Post').first().json.linkedinPost }}"
+      },
+      "id": "linkedin-post",
+      "name": "🔗 LinkedIn Post",
+      "type": "n8n-nodes-base.linkedIn",
+      "typeVersion": 1,
+      "position": [2250, 150],
+      "credentials": {
+        "linkedInOAuth2Api": "LinkedIn OAuth2"
+      }
+    },
+    {
+      "parameters": {
+        "text": "={{ $('🔧 Parse Generated Post').first().json.twitterPost }}"
+      },
+      "id": "twitter-post",
+      "name": "🐦 Twitter Post",
+      "type": "n8n-nodes-base.twitter",
+      "typeVersion": 1,
+      "position": [2250, 300],
+      "credentials": {
+        "twitterOAuth1Api": "Twitter OAuth1"
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHANNEL_ID",
+        "text": "={{ $('🔧 Parse Generated Post').first().json.generatedPost }}",
+        "additionalFields": {}
+      },
+      "id": "telegram-channel-post",
+      "name": "📢 Telegram Channel Post",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [2250, 450],
+      "credentials": {
+        "telegramApi": "Telegram Bot Credentials"
+      }
+    },
+    {
+      "parameters": {
+        "sheetId": {
+          "__rl": true,
+          "value": "YOUR_IDEAS_SHEET_ID",
+          "mode": "id"
+        },
+        "dataMode": "define",
+        "values": {
+          "string": [
+            {
+              "name": "Status",
+              "value": "done"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "google-sheets-mark-done",
+      "name": "✅ Google Sheets Mark as Done",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 3,
+      "position": [2450, 300]
+    },
+    {
+      "parameters": {
+        "message": {
+          "to": "content-manager@company.com",
+          "subject": "📢 New Post Published",
+          "html": "<p>New post published successfully!</p><p><strong>Title:</strong> {{ $('🔧 Parse Generated Post').first().json.Title }}</p><p><strong>Post:</strong><br>{{ $('🔧 Parse Generated Post').first().json.generatedPost }}</p>"
+        },
+        "operation": "send"
+      },
+      "id": "gmail-notify-published",
+      "name": "✉️ Gmail Notify Published",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 1,
+      "position": [2650, 300],
+      "credentials": {
+        "gmailOAuth2": "Gmail OAuth2 Credentials"
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_GROUP_ID",
+        "text": "Post was rejected. Skipping.",
+        "parseMode": "Markdown"
+      },
+      "id": "telegram-reject-notify",
+      "name": "📱 Telegram (Reject Notice)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [2250, 600],
+      "credentials": {
+        "telegramApi": "Telegram Bot Credentials"
+      }
+    }
+  ],
+  "connections": {
+    "⏰ Schedule Trigger (Daily 9 AM)": {
+      "main": [
+        [
+          {
+            "node": "📊 Google Sheets (Read Ideas)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Google Sheets (Read Ideas)": {
+      "main": [
+        [
+          {
+            "node": "🎲 Select Random Idea",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🎲 Select Random Idea": {
+      "main": [
+        [
+          {
+            "node": "🤖 Prepare Content Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Prepare Content Prompt": {
+      "main": [
+        [
+          {
+            "node": "🧠 OpenAI (Generate Post)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧠 OpenAI (Generate Post)": {
+      "main": [
+        [
+          {
+            "node": "🔧 Parse Generated Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔧 Parse Generated Post": {
+      "main": [
+        [
+          {
+            "node": "📱 Telegram (Request Approval)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📱 Telegram (Request Approval)": {
+      "main": [
+        [
+          {
+            "node": "⏳ Telegram (Await Reply)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏳ Telegram (Await Reply)": {
+      "main": [
+        [
+          {
+            "node": "🔍 Check Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Check Approval": {
+      "main": [
+        [
+          {
+            "node": "🔀 Is Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Is Approved?": {
+      "main": [
+        [
+          {
+            "node": "🔗 LinkedIn Post",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📱 Telegram (Reject Notice)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔗 LinkedIn Post": {
+      "main": [
+        [
+          {
+            "node": "🐦 Twitter Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🐦 Twitter Post": {
+      "main": [
+        [
+          {
+            "node": "📢 Telegram Channel Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📢 Telegram Channel Post": {
+      "main": [
+        [
+          {
+            "node": "✅ Google Sheets Mark as Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Google Sheets Mark as Done": {
+      "main": [
+        [
+          {
+            "node": "✉️ Gmail Notify Published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "versionId": "1.0.0",
+  "triggerCount": 1
+      }
